@@ -106,6 +106,10 @@ class DriverStore {
         return redis.opsForHash().hasKey("drivers:car", driverId.toString());
     }
 
+    boolean isOnline(Long driverId) {
+        return Boolean.TRUE.equals(redis.opsForSet().isMember("drivers:online", driverId.toString()));
+    }
+
     void setCar(Long driverId, CarType approvedCar) {
         run(SET_CAR, driverId, approvedCar == null ? "" : approvedCar.name());
     }

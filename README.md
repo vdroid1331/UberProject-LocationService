@@ -1,6 +1,6 @@
 # Location service
 
-Knows where drivers are and who is available, and finds the nearest ones for a ride, using Redis GEO. Also finds routes and arrival times.
+Knows where drivers are and who is available, and finds the nearest ones for a ride, using Redis GEO. Also finds routes, arrival times and places.
 
 Part of a ride-hailing backend built from microservices. [uber-springboot-platform](https://github.com/vdroid1331/uber-springboot-platform) has the overview, the infrastructure and the scripts that start everything.
 
@@ -11,15 +11,24 @@ Every call needs a token, which this service checks itself. Riders and drivers a
 | Path | Who |
 |---|---|
 | `PUT /api/location/drivers/me/online` | A driver who is approved. The body is their position |
-| `DELETE /api/location/drivers/me/online` | A driver |
+| `GET`, `DELETE /api/location/drivers/me/online` | A driver |
 | `PUT /api/location/drivers/me/position` | A driver who is online. The app usually sends positions over the WebSocket instead |
 | `POST /api/location/routes` | Services. Distance and time by car between two points |
+| `GET /api/location/map/places?q=` | Riders and drivers. Places by name, those near `latitude` and `longitude` first |
+| `GET /api/location/map/address?latitude=&longitude=` | Riders and drivers. The nearest known address |
+| `POST /api/location/map/route` | Riders and drivers. A route with the line to draw |
+
+Each person can make 60 `map` requests a minute.
 
 ## Routes
 
 `RouteProvider` is the interface to the map. The implementation uses [OSRM](https://project-osrm.org/), an open-source router for OpenStreetMap data. If it has no answer within 3 seconds, the route is estimated from the straight line and marked `estimated`.
 
 `OSRM_URL` defaults to OSRM's public demo server, which receives the coordinates and is meant for development only. Use your own server for anything else, or set it to nothing to always estimate.
+
+## Places
+
+`PlaceProvider` is the interface to the place search. The implementation uses [Photon](https://github.com/komoot/photon), which searches OpenStreetMap data. `PHOTON_URL` defaults to the public demo server, for development only. The apps never call it themselves, so it does not see who is asking. Without it, places can still be chosen on the map.
 
 ## Events
 

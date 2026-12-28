@@ -4,6 +4,8 @@ import com.example.contracts.GeoPoint;
 import com.example.contracts.Route;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
+
 /** Always has an answer: without a map it estimates from the straight line. */
 @Service
 class Routes {
@@ -20,7 +22,14 @@ class Routes {
     }
 
     Route find(GeoPoint from, GeoPoint to) {
-        return provider.find(from, to).orElseGet(() -> estimate(from, to));
+        return path(from, to).withoutLine();
+    }
+
+    RoutePath path(GeoPoint from, GeoPoint to) {
+        return provider.find(from, to).orElseGet(() -> {
+            Route route = estimate(from, to);
+            return new RoutePath(route.meters(), route.seconds(), true, List.of(from, to));
+        });
     }
 
     static Route estimate(GeoPoint from, GeoPoint to) {

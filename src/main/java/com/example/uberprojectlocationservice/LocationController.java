@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -26,6 +27,15 @@ public class LocationController {
 
     public LocationController(LocationService locations) {
         this.locations = locations;
+    }
+
+    public record OnlineView(boolean online) {
+    }
+
+    /** So an app that was reopened shows the right state. */
+    @GetMapping("/me/online")
+    public OnlineView isOnline(Authentication caller) {
+        return new OnlineView(locations.isOnline(Caller.of(caller).id()));
     }
 
     @PutMapping("/me/online")

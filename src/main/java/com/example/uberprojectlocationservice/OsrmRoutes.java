@@ -1,7 +1,6 @@
 package com.example.uberprojectlocationservice;
 
 import com.example.contracts.GeoPoint;
-import com.example.contracts.Route;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -49,26 +48,31 @@ class OsrmRoutes implements RouteProvider {
     private record Answer(String code, List<Leg> routes, List<Waypoint> waypoints) {
     }
 
-    private record Leg(double distance, double duration) {
+    private record Leg(double distance, double duration, Line geometry) {
+    }
+
+    /** Longitude first. */
+    private record Line(List<List<Double>> coordinates) {
     }
 
     private record Waypoint(double distance) {
     }
 
     @Override
-    public Optional<Route> find(GeoPoint from, GeoPoint to) {
+    public Optional<RoutePath> find(GeoPoint from, GeoPoint to) {
         if (url.isBlank() || Instant.now().isBefore(pausedUntil)) {
             return Optional.empty();
         }
         try {
-            Answer answer = http.get().uri(url + "/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=false",
+            Answer answer = http.get().uri(url + "/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=simplified&geometries=geojson",
                     text(from.longitude()), text(from.latitude()), text(to.longitude()), text(to.latitude())).retrieve().body(Answer.class);
             failures.set(0);
             if (answer == null || !"Ok".equals(answer.code()) || answer.waypoints().stream().anyMatch(point -> point.distance() > MAX_METERS_TO_ROAD)) {
                 return Optional.empty();
             }
             Leg route = answer.routes().getFirst();
-            return Optional.of(new Route(Math.round(route.distance()), Math.round(route.duration()), false));
+            return Optional.of(new RoutePath(Math.round(route.distance()), Math.round(route.duration()), false,
+                    route.geometry().coordinates().stream().map(point -> new GeoPoint(point.get(1), point.get(0))).toList()));
         } catch (HttpClientErrorException.BadRequest ex) {
             return Optional.empty(); // no route
         } catch (RestClientException ex) {

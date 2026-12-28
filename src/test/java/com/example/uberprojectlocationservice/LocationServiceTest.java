@@ -113,6 +113,8 @@ class LocationServiceTest {
     private MockMvcTester mvc;
     @MockitoBean
     private EntityClient entityClient;
+    @MockitoBean
+    private PlaceProvider places;
 
     @BeforeEach
     void clear() {
@@ -256,5 +258,31 @@ class LocationServiceTest {
         Route route = Routes.estimate(DELHI, AIRPORT); // 12.4 km in a straight line
         assertThat(route.meters()).isBetween(15_500L, 16_800L);
         assertThat(route.seconds()).isBetween(2_200L, 2_450L);
+    }
+
+    @Test
+    void ridersAndDriversSearchPlacesWithinALimit() {
+        when(places.search("connaught", DELHI)).thenReturn(List.of(new Place("Connaught Place", "New Delhi", DELHI)));
+        String search = "/api/location/map/places?q=connaught&latitude=28.6139&longitude=77.2090";
+        assertThat(mvc.get().uri(search).with(as("71", "ROLE_RIDER"))).hasStatusOk().bodyJson().extractingPath("$[0].name").isEqualTo("Connaught Place");
+        assertThat(mvc.get().uri("/api/location/map/places?q=co").with(as("71", "ROLE_RIDER"))).hasStatus(400);
+        assertThat(mvc.get().uri(search).with(as("900", "ride:view"))).hasStatus(403);
+        List<Integer> statuses = Stream.generate(() -> mvc.get().uri(search).with(as("72", "ROLE_DRIVER")).exchange().getResponse().getStatus()).limit(125).toList();
+        assertThat(statuses).contains(200, 429); // 125, because a new minute may begin
+        assertThat(mvc.get().uri(search).with(as("71", "ROLE_RIDER"))).hasStatusOk();
+    }
+
+    @Test
+    void theRouteHasALineToDraw() {
+        assertThat(mvc.post().uri("/api/location/map/route").with(as("73", "ROLE_RIDER")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"from\":{\"latitude\":28.6139,\"longitude\":77.2090},\"to\":{\"latitude\":28.5562,\"longitude\":77.1000}}"))
+                .hasStatusOk().bodyJson().extractingPath("$.points.length()").isEqualTo(2);
+    }
+
+    @Test
+    void aReopenedAppSeesWhetherTheDriverIsOnline() {
+        assertThat(mvc.get().uri("/api/location/drivers/me/online").with(as("74", "ROLE_DRIVER"))).bodyJson().extractingPath("$.online").isEqualTo(false);
+        online(74);
+        assertThat(mvc.get().uri("/api/location/drivers/me/online").with(as("74", "ROLE_DRIVER"))).bodyJson().extractingPath("$.online").isEqualTo(true);
     }
 }

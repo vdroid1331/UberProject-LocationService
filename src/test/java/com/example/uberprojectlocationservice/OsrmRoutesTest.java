@@ -1,7 +1,6 @@
 package com.example.uberprojectlocationservice;
 
 import com.example.contracts.GeoPoint;
-import com.example.contracts.Route;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,7 +50,7 @@ class OsrmRoutesTest {
     /** A real answer of the public server, with everything this service does not use. */
     private static String osrm(double metersToRoad) {
         return """
-                {"code":"Ok","routes":[{"legs":[{"steps":[],"weight":5158.9,"summary":"","duration":1884.3,"distance":27761}],"weight_name":"routability",
+                {"code":"Ok","routes":[{"legs":[{"steps":[],"weight":5158.9,"summary":"","duration":1884.3,"distance":27761}],"geometry":{"coordinates":[[77.208773,28.613927],[77.391042,28.535519]],"type":"LineString"},"weight_name":"routability",
                 "weight":5158.9,"duration":1884.3,"distance":27761}],"waypoints":[{"hint":"lkuTgOmpEYgAAAAA","location":[77.208773,28.613927],"name":"Kartavya Path",
                 "distance":22.3987787},{"hint":"oBswkf___38","location":[77.391042,28.535519],"name":"Dadri Road","distance":%s}]}""".formatted(metersToRoad);
     }
@@ -59,8 +58,8 @@ class OsrmRoutesTest {
     @Test
     void readsTheRouteAndSendsLongitudeFirst() {
         answer.set(osrm(5));
-        assertThat(routes.find(A, B)).contains(new Route(27761, 1884, false));
-        assertThat(requests).containsExactly("/route/v1/driving/77.209000,28.613900;77.391000,28.535500?overview=false");
+        assertThat(routes.find(A, B)).contains(new RoutePath(27761, 1884, false, List.of(new GeoPoint(28.613927, 77.208773), new GeoPoint(28.535519, 77.391042))));
+        assertThat(requests).containsExactly("/route/v1/driving/77.209000,28.613900;77.391000,28.535500?overview=simplified&geometries=geojson");
     }
 
     @Test

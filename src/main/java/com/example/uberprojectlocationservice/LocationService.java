@@ -55,6 +55,10 @@ public class LocationService {
         drivers.goOnline(driverId, position);
     }
 
+    public boolean isOnline(Long driverId) {
+        return drivers.isOnline(driverId);
+    }
+
     public void goOffline(Long driverId) {
         drivers.goOffline(driverId);
     }

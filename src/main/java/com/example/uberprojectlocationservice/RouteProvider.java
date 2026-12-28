@@ -1,7 +1,6 @@
 package com.example.uberprojectlocationservice;
 
 import com.example.contracts.GeoPoint;
-import com.example.contracts.Route;
 
 import java.util.Optional;
 
@@ -9,5 +8,5 @@ import java.util.Optional;
 interface RouteProvider {
 
     /** Empty when there is no road between the two, or the service does not answer. */
-    Optional<Route> find(GeoPoint from, GeoPoint to);
+    Optional<RoutePath> find(GeoPoint from, GeoPoint to);
 }

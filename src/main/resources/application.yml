@@ -38,3 +38,7 @@ eureka:
 routes:
   # OpenStreetMap routes. The demo server is for development only. Leave it empty to estimate without a map.
   osrm-url: ${OSRM_URL:https://router.project-osrm.org}
+
+places:
+  # Searches OpenStreetMap places. The demo server is for development only.
+  photon-url: ${PHOTON_URL:https://photon.komoot.io}
