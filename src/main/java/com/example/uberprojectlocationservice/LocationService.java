@@ -1,5 +1,6 @@
 package com.example.uberprojectlocationservice;
 
+import com.example.contracts.BookingStatus;
 import com.example.contracts.DriverApprovalStatus;
 import com.example.contracts.DriverLocationChanged;
 import com.example.contracts.DriverPosition;
@@ -29,15 +30,19 @@ public class LocationService {
     /** A driver who sends no position for this long is taken offline. */
     static final Duration SILENT_AFTER = Duration.ofSeconds(30);
     private static final int MAX_CANDIDATES = 10;
+    /** How long an arrival time is used before the route is looked up again. */
+    private static final Duration ARRIVAL_VALID = Duration.ofSeconds(20);
 
     private final DriverStore drivers;
     private final EntityClient entityClient;
     private final EventSender events;
+    private final Routes routes;
 
-    public LocationService(DriverStore drivers, EntityClient entityClient, EventSender events) {
+    public LocationService(DriverStore drivers, EntityClient entityClient, EventSender events, Routes routes) {
         this.drivers = drivers;
         this.entityClient = entityClient;
         this.events = events;
+        this.routes = routes;
     }
 
     public void goOnline(Long driverId, GeoPoint position) {
@@ -60,8 +65,19 @@ public class LocationService {
             return false;
         }
         drivers.rideOf(driverId).ifPresent(ride -> events.sendAndForget(
-                DriverLocationChanged.of(driverId, ride.bookingId(), ride.riderId(), position)));
+                DriverLocationChanged.of(driverId, ride.bookingId(), ride.riderId(), position, arrival(driverId, ride, position))));
         return true;
+    }
+
+    private Instant arrival(Long driverId, DriverStore.Ride ride, GeoPoint position) {
+        if (ride.target() == null) {
+            return null;
+        }
+        return drivers.arrival(driverId).orElseGet(() -> {
+            Instant at = Instant.now().plusSeconds(routes.find(position, ride.target()).seconds());
+            drivers.saveArrival(driverId, at, ARRIVAL_VALID);
+            return at;
+        });
     }
 
     @KafkaListener(topics = Topics.DRIVER_POSITION)
@@ -86,7 +102,8 @@ public class LocationService {
             return;
         }
         if (event.status().isOpen()) {
-            drivers.startRide(event.driverId(), new DriverStore.Ride(event.bookingId(), event.riderId()));
+            drivers.startRide(event.driverId(), new DriverStore.Ride(event.bookingId(), event.riderId(),
+                    event.status() == BookingStatus.IN_RIDE ? event.destination() : event.pickup()));
         } else {
             drivers.endRide(event.driverId(), event.bookingId());
         }

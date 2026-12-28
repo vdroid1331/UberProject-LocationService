@@ -10,6 +10,7 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -30,17 +31,18 @@ import java.util.stream.Stream;
 @Component
 class DriverStore {
 
-    /** The ride a driver is on. */
-    record Ride(Long bookingId, Long riderId) {
+    /** The ride a driver is on. {@code target} is where they are driving to now. */
+    record Ride(Long bookingId, Long riderId, GeoPoint target) {
 
         static Ride parse(String value) {
             String[] parts = value.split(":");
-            return new Ride(Long.valueOf(parts[0]), Long.valueOf(parts[1]));
+            return new Ride(Long.valueOf(parts[0]), Long.valueOf(parts[1]),
+                    parts.length < 4 ? null : new GeoPoint(Double.valueOf(parts[2]), Double.valueOf(parts[3])));
         }
 
         @Override
         public String toString() {
-            return bookingId + ":" + riderId;
+            return bookingId + ":" + riderId + (target == null ? "" : ":" + target.latitude() + ":" + target.longitude());
         }
     }
 
@@ -130,7 +132,17 @@ class DriverStore {
         run(LEAVE, driverId);
     }
 
+    Optional<Instant> arrival(Long driverId) {
+        return Optional.ofNullable(redis.opsForValue().get("drivers:arrival:" + driverId)).map(value -> Instant.ofEpochSecond(Long.parseLong(value)));
+    }
+
+    void saveArrival(Long driverId, Instant at, Duration validFor) {
+        redis.opsForValue().set("drivers:arrival:" + driverId, String.valueOf(at.getEpochSecond()), validFor);
+    }
+
+    /** Also after each step of the ride, because then the driver goes somewhere else. */
     void startRide(Long driverId, Ride ride) {
+        redis.delete("drivers:arrival:" + driverId);
         run(START_RIDE, driverId, ride.toString());
     }
 

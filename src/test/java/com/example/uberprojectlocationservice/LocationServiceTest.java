@@ -12,6 +12,7 @@ import com.example.contracts.GeoPoint;
 import com.example.contracts.RideCandidates;
 import com.example.contracts.RideRequested;
 import com.example.contracts.RideStatusChanged;
+import com.example.contracts.Route;
 import com.example.contracts.Topics;
 import com.example.kafkasupport.EventSender;
 import org.awaitility.Awaitility;
@@ -95,6 +96,7 @@ class LocationServiceTest {
     }
 
     private static final GeoPoint DELHI = new GeoPoint(28.6139, 77.2090);
+    private static final GeoPoint AIRPORT = new GeoPoint(28.5562, 77.1000);
     private static final AtomicLong RIDES = new AtomicLong(1);
 
     @Autowired
@@ -156,13 +158,13 @@ class LocationServiceTest {
     @Test
     void busyDriversAreNotMatchedUntilTheirOwnRideEnds() {
         online(1);
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2));
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT));
         assertThat(available()).isEmpty();
         service.move(1L, DELHI, Instant.now());
         assertThat(available()).isEmpty();
-        service.onRideStatus(RideStatusChanged.of(4L, 7L, 1L, BookingStatus.COMPLETED, 5)); // an older ride
+        service.onRideStatus(RideStatusChanged.of(4L, 7L, 1L, BookingStatus.COMPLETED, 5, DELHI, AIRPORT)); // an older ride
         assertThat(available()).isEmpty();
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.COMPLETED, 5));
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.COMPLETED, 5, DELHI, AIRPORT));
         assertThat(available()).containsExactly(1L);
     }
 
@@ -170,11 +172,16 @@ class LocationServiceTest {
     void theRiderSeesTheirDriverMove() {
         online(1);
         GeoPoint next = new GeoPoint(28.6200, 77.2100);
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2));
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT));
         kafka.send(DriverPosition.of(1L, next));
         DriverLocationChanged seen = sent.await(DriverLocationChanged.class, e -> e.position().equals(next));
         assertThat(seen.riderId()).isEqualTo(7L);
         assertThat(seen.bookingId()).isEqualTo(5L);
+        assertThat(seen.arrivesAt()).isBetween(Instant.now(), Instant.now().plusSeconds(180)); // 700 m to the pickup
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.IN_RIDE, 4, DELHI, AIRPORT));
+        GeoPoint later = new GeoPoint(28.6201, 77.2100);
+        kafka.send(DriverPosition.of(1L, later));
+        assertThat(sent.await(DriverLocationChanged.class, e -> e.position().equals(later)).arrivesAt()).isAfter(Instant.now().plusSeconds(1200)); // now to the airport
     }
 
     @Test
@@ -221,7 +228,7 @@ class LocationServiceTest {
     }
 
     private static DriverProfile profile(Long id, DriverApprovalStatus status) {
-        return new DriverProfile(id, "Asha", "98", "L", status, null, new CarDetails("P", "Tata", "Nexon", CarType.SUV, "Blue"));
+        return new DriverProfile(id, "Asha", "98", "L", status, null, new CarDetails("P", "Tata", "Nexon", CarType.SUV, "Blue"), null);
     }
 
     @Test
@@ -238,5 +245,16 @@ class LocationServiceTest {
         assertThat(available()).isEmpty();
         assertThat(put("/online", as("42", "ROLE_RIDER"))).hasStatus(403);
         assertThat(mvc.delete().uri("/api/location/drivers/me/online")).hasStatus(401);
+    }
+
+    @Test
+    void routesAreForServicesAndEstimatedWithoutAMap() {
+        String body = "{\"from\":{\"latitude\":28.6139,\"longitude\":77.2090},\"to\":{\"latitude\":28.5562,\"longitude\":77.1000}}";
+        assertThat(mvc.post().uri("/api/location/routes").with(as("service:x", "ROLE_SERVICE")).contentType(MediaType.APPLICATION_JSON).content(body))
+                .hasStatusOk().bodyJson().isLenientlyEqualTo("{\"estimated\":true}");
+        assertThat(mvc.post().uri("/api/location/routes").with(as("1", "ROLE_DRIVER")).contentType(MediaType.APPLICATION_JSON).content(body)).hasStatus(403);
+        Route route = Routes.estimate(DELHI, AIRPORT); // 12.4 km in a straight line
+        assertThat(route.meters()).isBetween(15_500L, 16_800L);
+        assertThat(route.seconds()).isBetween(2_200L, 2_450L);
     }
 }

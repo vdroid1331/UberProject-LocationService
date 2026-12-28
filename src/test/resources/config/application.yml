@@ -4,3 +4,5 @@ eureka:
     enabled: false
 MYSQL_ROOT_PASSWORD: unused
 SERVICE_SECRET: test-only-service-secret
+# Tests never call a route server
+OSRM_URL: ""
