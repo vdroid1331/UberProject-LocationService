@@ -8,14 +8,22 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
+import org.springframework.test.web.servlet.assertj.MvcTestResult;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.testcontainers.containers.GenericContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 
 @SpringBootTest
+@AutoConfigureMockMvc
 class LocationServiceTest {
 
     @TestConfiguration(proxyBeanMethods = false)
@@ -33,6 +41,9 @@ class LocationServiceTest {
     private LocationService service;
     @Autowired
     private StringRedisTemplate redis;
+
+    @Autowired
+    private MockMvcTester mvc;
 
     @BeforeEach
     void clear() {
@@ -64,5 +75,29 @@ class LocationServiceTest {
         service.save(new DriverLocation(1L, 22.5726, 88.3639));
 
         assertThat(service.nearby(new GeoPoint(22.5726, 88.3639))).hasSize(1);
+    }
+
+    private static RequestPostProcessor as(String subject, String... authorities) {
+        return jwt().jwt(token -> token.subject(subject)).authorities(AuthorityUtils.createAuthorityList(authorities));
+    }
+
+    private MvcTestResult post(String path, RequestPostProcessor who) {
+        return mvc.post().uri("/api/location" + path).with(who).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"driverId\":1,\"latitude\":28.6139,\"longitude\":77.2090}").exchange();
+    }
+
+    @Test
+    void driversOnlySetTheirOwnPosition() {
+        assertThat(post("/drivers", as("42", "ROLE_DRIVER"))).hasStatus(201);
+        assertThat(service.nearby(DELHI)).extracting(DriverLocation::driverId).containsExactly(42L); // not 1, from the body
+        assertThat(post("/drivers", as("42", "ROLE_RIDER"))).hasStatus(403);
+    }
+
+    @Test
+    void onlyServicesSearchForDrivers() {
+        assertThat(post("/nearby/drivers", as("service:x", "ROLE_SERVICE"))).hasStatusOk();
+        assertThat(post("/nearby/drivers", as("42", "ROLE_RIDER"))).hasStatus(403);
+        assertThat(post("/nearby/drivers", as("42", "ROLE_DRIVER"))).hasStatus(403);
+        assertThat(mvc.post().uri("/api/location/nearby/drivers")).hasStatus(401);
     }
 }
