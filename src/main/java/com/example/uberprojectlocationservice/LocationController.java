@@ -1,40 +1,50 @@
 package com.example.uberprojectlocationservice;
 
-import com.example.contracts.DriverLocation;
 import com.example.contracts.GeoPoint;
 import com.example.websupport.Caller;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
-import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
-import java.util.List;
+import java.time.Instant;
 
+/** For drivers, about themselves. The app usually sends positions over the WebSocket instead. */
 @RestController
-@RequestMapping("/api/location")
+@RequestMapping("/api/location/drivers")
+@PreAuthorize("hasRole('DRIVER')")
 public class LocationController {
 
-    private final LocationService locationService;
+    private final LocationService locations;
 
-    public LocationController(LocationService locationService) {
-        this.locationService = locationService;
+    public LocationController(LocationService locations) {
+        this.locations = locations;
     }
 
-    @PostMapping("/drivers")
-    @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasRole('DRIVER')")
-    public void saveMyLocation(Authentication caller, @Valid @RequestBody GeoPoint position) {
-        locationService.save(new DriverLocation(Caller.of(caller).id(), position.latitude(), position.longitude()));
+    @PutMapping("/me/online")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void goOnline(Authentication caller, @Valid @RequestBody GeoPoint position) {
+        locations.goOnline(Caller.of(caller).id(), position);
     }
 
-    @PostMapping("/nearby/drivers")
-    @PreAuthorize("hasRole('SERVICE')")
-    public List<DriverLocation> nearbyDrivers(@Valid @RequestBody GeoPoint centre) {
-        return locationService.nearby(centre);
+    @DeleteMapping("/me/online")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void goOffline(Authentication caller) {
+        locations.goOffline(Caller.of(caller).id());
+    }
+
+    @PutMapping("/me/position")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void move(Authentication caller, @Valid @RequestBody GeoPoint position) {
+        if (!locations.move(Caller.of(caller).id(), position, Instant.now())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Go online first.");
+        }
     }
 }

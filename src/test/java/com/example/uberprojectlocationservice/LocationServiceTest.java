@@ -1,7 +1,20 @@
 package com.example.uberprojectlocationservice;
 
-import com.example.contracts.DriverLocation;
+import com.example.contracts.BookingStatus;
+import com.example.contracts.CarDetails;
+import com.example.contracts.CarType;
+import com.example.contracts.DriverApprovalStatus;
+import com.example.contracts.DriverLocationChanged;
+import com.example.contracts.DriverPosition;
+import com.example.contracts.DriverProfile;
+import com.example.contracts.DriverProfileChanged;
 import com.example.contracts.GeoPoint;
+import com.example.contracts.RideCandidates;
+import com.example.contracts.RideRequested;
+import com.example.contracts.RideStatusChanged;
+import com.example.contracts.Topics;
+import com.example.kafkasupport.EventSender;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,92 +25,218 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
+import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.kafka.KafkaContainer;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.within;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 
+/** Uses a real Redis and Kafka. */
 @SpringBootTest
 @AutoConfigureMockMvc
 class LocationServiceTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     static class Containers {
+
         @Bean
         @ServiceConnection(name = "redis")
         GenericContainer<?> redis() {
             return new GenericContainer<>("redis:8.12-alpine").withExposedPorts(6379);
         }
+
+        @Bean
+        @ServiceConnection
+        KafkaContainer kafka() {
+            return new KafkaContainer("apache/kafka:4.4.0");
+        }
+    }
+
+    /** Everything the service sent. */
+    @TestConfiguration(proxyBeanMethods = false)
+    static class Sent {
+
+        final List<Object> events = new CopyOnWriteArrayList<>();
+
+        @KafkaListener(topics = Topics.RIDE_CANDIDATES, groupId = "test")
+        void onRideCandidates(RideCandidates event) {
+            events.add(event);
+        }
+
+        @KafkaListener(topics = Topics.DRIVER_LOCATION, groupId = "test")
+        void onDriverLocationChanged(DriverLocationChanged event) {
+            events.add(event);
+        }
+
+        <T> T await(Class<T> type, Predicate<T> wanted) {
+            return Awaitility.await().atMost(Duration.ofSeconds(20)).pollInterval(Duration.ofMillis(50))
+                    .until(() -> all(type, wanted).findFirst(), Optional::isPresent).orElseThrow();
+        }
+
+        <T> Stream<T> all(Class<T> type, Predicate<T> wanted) {
+            return events.stream().filter(type::isInstance).map(type::cast).filter(wanted);
+        }
     }
 
     private static final GeoPoint DELHI = new GeoPoint(28.6139, 77.2090);
+    private static final AtomicLong RIDES = new AtomicLong(1);
 
     @Autowired
     private LocationService service;
     @Autowired
+    private DriverStore drivers;
+    @Autowired
     private StringRedisTemplate redis;
-
+    @Autowired
+    private EventSender kafka;
+    @Autowired
+    private Sent sent;
     @Autowired
     private MockMvcTester mvc;
+    @MockitoBean
+    private EntityClient entityClient;
 
     @BeforeEach
     void clear() {
-        redis.delete(LocationService.KEY);
+        redis.delete(redis.keys("drivers:*"));
+    }
+
+    private void online(long id, CarType car, double latitude, double longitude) {
+        drivers.setCar(id, car);
+        service.goOnline(id, new GeoPoint(latitude, longitude));
+    }
+
+    private void online(long id) {
+        online(id, CarType.SUV, DELHI.latitude(), DELHI.longitude());
+    }
+
+    private List<Long> available() {
+        return drivers.findAvailable(DELHI, 5, null, List.of(), 10);
     }
 
     @Test
-    void radiusIsFiveKilometresInEveryDirection() {
+    void radiusIsFiveKilometresInEveryDirectionAndNearestComesFirst() {
         // At this latitude 0.01 degrees is 1.11 km north-south and 0.98 km east-west
-        service.save(new DriverLocation(1L, 28.6539, 77.2090)); // 4.4 km north
-        service.save(new DriverLocation(2L, 28.6139, 77.2580)); // 4.8 km east
-        service.save(new DriverLocation(3L, 28.6639, 77.2090)); // 5.6 km north
-        service.save(new DriverLocation(4L, 28.6139, 77.2690)); // 5.9 km east
-
-        assertThat(service.nearby(DELHI)).extracting(DriverLocation::driverId).containsExactly(1L, 2L);
+        online(1, CarType.SUV, 28.6139, 77.2580); // 4.8 km east
+        online(2, CarType.SEDAN, 28.6539, 77.2090); // 4.4 km north
+        online(3, CarType.SUV, 28.6639, 77.2090); // 5.6 km north
+        online(4, CarType.SEDAN, 28.6139, 77.2690); // 5.9 km east
+        assertThat(available()).containsExactly(2L, 1L);
+        assertThat(drivers.findAvailable(DELHI, 10, CarType.SUV, List.of(), 10)).containsExactly(1L, 3L);
+        assertThat(drivers.findAvailable(DELHI, 10, null, List.of(2L), 2)).containsExactly(1L, 3L);
     }
 
     @Test
-    void returnsTheSavedPosition() {
-        service.save(new DriverLocation(1L, 28.6200, 77.2100));
-
-        DriverLocation found = service.nearby(DELHI).getFirst();
-        assertThat(found.latitude()).isCloseTo(28.6200, within(0.0001));
-        assertThat(found.longitude()).isCloseTo(77.2100, within(0.0001));
+    void aRequestIsAnsweredOverKafka() {
+        online(1);
+        online(2);
+        long ride = RIDES.incrementAndGet();
+        kafka.send(RideRequested.of(ride, 1, DELHI, 5, CarType.SUV, List.of(2L)));
+        RideCandidates answer = sent.await(RideCandidates.class, e -> e.bookingId() == ride);
+        assertThat(answer.driverIds()).containsExactly(1L);
+        assertThat(answer.meta().eventId()).isEqualTo("candidates-" + ride + "-1");
     }
 
     @Test
-    void worksInKolkata() {
-        service.save(new DriverLocation(1L, 22.5726, 88.3639));
+    void busyDriversAreNotMatchedUntilTheirOwnRideEnds() {
+        online(1);
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2));
+        assertThat(available()).isEmpty();
+        service.move(1L, DELHI, Instant.now());
+        assertThat(available()).isEmpty();
+        service.onRideStatus(RideStatusChanged.of(4L, 7L, 1L, BookingStatus.COMPLETED, 5)); // an older ride
+        assertThat(available()).isEmpty();
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.COMPLETED, 5));
+        assertThat(available()).containsExactly(1L);
+    }
 
-        assertThat(service.nearby(new GeoPoint(22.5726, 88.3639))).hasSize(1);
+    @Test
+    void theRiderSeesTheirDriverMove() {
+        online(1);
+        GeoPoint next = new GeoPoint(28.6200, 77.2100);
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2));
+        kafka.send(DriverPosition.of(1L, next));
+        DriverLocationChanged seen = sent.await(DriverLocationChanged.class, e -> e.position().equals(next));
+        assertThat(seen.riderId()).isEqualTo(7L);
+        assertThat(seen.bookingId()).isEqualTo(5L);
+    }
+
+    @Test
+    void positionsOfFreeDriversAreNotPublished() throws InterruptedException {
+        online(9);
+        assertThat(service.move(9L, DELHI, Instant.now())).isTrue();
+        Thread.sleep(500);
+        assertThat(sent.all(DriverLocationChanged.class, e -> e.driverId() == 9L)).isEmpty();
+    }
+
+    @Test
+    void silentDriversGoOffline() {
+        online(1);
+        online(2);
+        redis.opsForZSet().add("drivers:seen", "1", Instant.now().minusSeconds(31).toEpochMilli());
+        service.removeSilentDrivers();
+        assertThat(available()).containsExactly(2L);
+        assertThat(service.move(1L, DELHI, Instant.now())).isFalse();
+    }
+
+    @Test
+    void oldPositionsAreIgnored() {
+        online(1);
+        assertThat(service.move(1L, new GeoPoint(10.0, 10.0), Instant.now().minusSeconds(60))).isFalse();
+        assertThat(available()).containsExactly(1L);
+    }
+
+    @Test
+    void losingApprovalTakesTheDriverOffline() {
+        online(1);
+        service.onProfile(DriverProfileChanged.of(1L, DriverApprovalStatus.PENDING, CarType.SUV));
+        assertThat(available()).isEmpty();
+        service.onProfile(DriverProfileChanged.of(1L, DriverApprovalStatus.APPROVED, CarType.SUV));
+        assertThat(available()).isEmpty(); // has to go online again
     }
 
     private static RequestPostProcessor as(String subject, String... authorities) {
         return jwt().jwt(token -> token.subject(subject)).authorities(AuthorityUtils.createAuthorityList(authorities));
     }
 
-    private MvcTestResult post(String path, RequestPostProcessor who) {
-        return mvc.post().uri("/api/location" + path).with(who).contentType(MediaType.APPLICATION_JSON)
+    private MvcTestResult put(String path, RequestPostProcessor who) {
+        return mvc.put().uri("/api/location/drivers/me" + path).with(who).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"driverId\":1,\"latitude\":28.6139,\"longitude\":77.2090}").exchange();
     }
 
-    @Test
-    void driversOnlySetTheirOwnPosition() {
-        assertThat(post("/drivers", as("42", "ROLE_DRIVER"))).hasStatus(201);
-        assertThat(service.nearby(DELHI)).extracting(DriverLocation::driverId).containsExactly(42L); // not 1, from the body
-        assertThat(post("/drivers", as("42", "ROLE_RIDER"))).hasStatus(403);
+    private static DriverProfile profile(Long id, DriverApprovalStatus status) {
+        return new DriverProfile(id, "Asha", "98", "L", status, null, new CarDetails("P", "Tata", "Nexon", CarType.SUV, "Blue"));
     }
 
     @Test
-    void onlyServicesSearchForDrivers() {
-        assertThat(post("/nearby/drivers", as("service:x", "ROLE_SERVICE"))).hasStatusOk();
-        assertThat(post("/nearby/drivers", as("42", "ROLE_RIDER"))).hasStatus(403);
-        assertThat(post("/nearby/drivers", as("42", "ROLE_DRIVER"))).hasStatus(403);
-        assertThat(mvc.post().uri("/api/location/nearby/drivers")).hasStatus(401);
+    void onlyApprovedDriversGoOnlineAndOnlyAsThemselves() {
+        RequestPostProcessor driver = as("42", "ROLE_DRIVER");
+        assertThat(put("/position", driver)).hasStatus(409);
+        when(entityClient.driver(42L)).thenReturn(profile(42L, DriverApprovalStatus.PENDING));
+        assertThat(put("/online", driver)).hasStatus(403);
+        when(entityClient.driver(42L)).thenReturn(profile(42L, DriverApprovalStatus.APPROVED));
+        assertThat(put("/online", driver)).hasStatus(204);
+        assertThat(available()).containsExactly(42L); // not 1, from the body
+        assertThat(put("/position", driver)).hasStatus(204);
+        assertThat(mvc.delete().uri("/api/location/drivers/me/online").with(driver)).hasStatus(204);
+        assertThat(available()).isEmpty();
+        assertThat(put("/online", as("42", "ROLE_RIDER"))).hasStatus(403);
+        assertThat(mvc.delete().uri("/api/location/drivers/me/online")).hasStatus(401);
     }
 }

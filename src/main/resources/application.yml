@@ -4,6 +4,14 @@ spring:
     import: "optional:file:../infra/.env[.properties],optional:file:./infra/.env[.properties]"
   application:
     name: LocationService
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:${KAFKA_PORT:9094}}
+    consumer:
+      group-id: location-service
+      auto-offset-reset: earliest
+      properties:
+        # After a crash another copy takes over in 10 seconds instead of 45, while drivers can still be found
+        session.timeout.ms: 10000
   data:
     redis:
       host: ${REDIS_HOST:localhost}
