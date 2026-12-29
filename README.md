@@ -16,6 +16,7 @@ Every call needs a token, which this service checks itself. Riders and drivers a
 | `GET /api/location/live` | Staff with `ride:view`. Every driver who is online: position, car type and ride |
 | `GET /api/location/live/count` | Services. How many drivers are online |
 | `GET /api/location/live/demand` | Staff with `ride:view`. Where riders asked for cars lately, and how much higher prices are there |
+| `GET /api/location/drivers/me/demand` | A driver who is online: where many riders wait, up to 15 km away |
 | `GET /api/location/drivers/me/queue` | A driver: their place in the queue of an airport |
 | `GET /api/location/surge`, `/api/location/places/{driverId}` | Services |
 | `POST /api/location/routes` | Services. Distance and time by car between two points |
@@ -50,6 +51,8 @@ Redis has one GEO set of available drivers per car type. Each change is one Lua 
 ## Demand and zones
 
 The map is divided into cells of 0.02 degrees. A cell counts the requests of the last 5 minutes in it and its neighbours, and the free cars within 3.5 km. With at least 3 requests and more requests than cars, prices rise in steps of 10 %, up to double. Booking applies the limit of the city.
+
+Drivers see the same cells on their map, with a level from 1 (enough cars) to 3 (by far too few). They are counted once for all drivers and kept for 20 seconds. Cells with fewer than 3 requests are left out, so that nobody can find a single rider.
 
 Zones come from the booking service every 15 seconds. A free driver in an `AIRPORT` zone joins its queue, and loses the place by leaving or going offline.
 

@@ -6,7 +6,10 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Compares how many riders want a car with how many cars are free, per cell of a grid of about two kilometres.
@@ -27,6 +30,10 @@ class Demand {
 
     /** @param percent of the normal price */
     record Cell(double latitude, double longitude, double size, long requests, long freeCars, int percent) {
+    }
+
+    /** @param level from 1, where there are enough cars, to 3, where by far most riders wait for each car */
+    record BusyCell(double latitude, double longitude, double size, int level) {
     }
 
     private final StringRedisTemplate redis;
@@ -78,6 +85,30 @@ class Demand {
     static int percent(long requests, long freeCars) {
         double perCar = (double) requests / Math.max(1, freeCars);
         return requests < ENOUGH || perCar <= 1 ? 100 : (int) Math.min(MOST, 100 + Math.round((perCar - 1) * 4) * 10);
+    }
+
+    /**
+     * For drivers, the busiest first. It has levels instead of prices, because the limit of the city is not known here,
+     * and leaves out cells with few requests, so that nobody can find a single rider.
+     */
+    List<BusyCell> busyNear(GeoPoint driver, double km) {
+        return busy().stream().filter(c -> Routes.straight(driver, new GeoPoint(c.latitude() + CELL / 2, c.longitude() + CELL / 2)) <= km * 1000).toList();
+    }
+
+    /** All drivers ask for the same cells, so they are counted once and kept for some seconds. */
+    private List<BusyCell> busy() {
+        String known = redis.opsForValue().get("busy");
+        if (known == null) {
+            known = cells().stream().filter(c -> c.requests() >= ENOUGH).sorted(Comparator.comparingInt(Cell::percent).thenComparingLong(Cell::requests).reversed())
+                    .map(c -> index(c.latitude()) + ":" + index(c.longitude()) + ":" + level(c.percent())).collect(Collectors.joining(","));
+            redis.opsForValue().set("busy", known, KEEP);
+        }
+        return Stream.of(known.split(",")).filter(cell -> !cell.isEmpty()).map(cell -> cell.split(":"))
+                .map(c -> new BusyCell(Long.parseLong(c[0]) * CELL, Long.parseLong(c[1]) * CELL, CELL, Integer.parseInt(c[2]))).toList();
+    }
+
+    static int level(int percent) {
+        return percent <= 100 ? 1 : percent < 150 ? 2 : 3;
     }
 
     /** Where rides were requested lately. */

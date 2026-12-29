@@ -412,6 +412,27 @@ class LocationServiceTest {
     }
 
     @Test
+    void driversSeeWhereManyRidersWaitButNeverASingleOne() {
+        online(1);
+        online(2, CarType.SUV, AIRPORT.latitude() + 1, AIRPORT.longitude());
+        demand.requested(100L, DELHI);
+        demand.requested(101L, DELHI);
+        assertThat(busy("1")).isEqualTo("[]");
+        demand.requested(102L, DELHI);
+        assertThat(busy("1")).isEqualTo("[]"); // counted once for all drivers, and kept for some seconds
+        redis.delete("busy");
+        assertThat(mvc.get().uri("/api/location/drivers/me/demand").with(as("1", "ROLE_DRIVER"))).hasStatusOk().bodyJson().isLenientlyEqualTo("[{\"latitude\":28.6,\"longitude\":77.2,\"size\":0.02,\"level\":3}]");
+        assertThat(busy("1")).doesNotContain("requests", "percent", "freeCars");
+        assertThat(List.of(busy("2"), busy("3"))).as("far away, and offline").containsOnly("[]");
+        assertThat(mvc.get().uri("/api/location/drivers/me/demand").with(as("7", "ROLE_RIDER"))).hasStatus(403);
+        assertThat(List.of(Demand.level(100), Demand.level(140), Demand.level(150))).containsExactly(1, 2, 3);
+    }
+
+    private String busy(String driver) {
+        return new String(mvc.get().uri("/api/location/drivers/me/demand").with(as(driver, "ROLE_DRIVER")).exchange().getResponse().getContentAsByteArray());
+    }
+
+    @Test
     void onlyServicesAskWhereACarIs() {
         online(1);
         assertThat(mvc.get().uri("/api/location/places/1").with(SERVICE)).hasStatusOk().bodyJson().extractingPath("$.position.latitude").asNumber().satisfies(n -> assertThat(n.doubleValue()).isBetween(28.6138, 28.6140));

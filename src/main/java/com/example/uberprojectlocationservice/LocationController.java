@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.List;
 
 /** For drivers, about themselves. The app usually sends positions over the WebSocket instead. */
 @RestController
@@ -23,14 +24,19 @@ import java.time.Instant;
 @PreAuthorize("hasRole('DRIVER')")
 public class LocationController {
 
+    /** Further away the riders have a car before the driver is there. */
+    private static final double DEMAND_KM = 15;
+
     private final LocationService locations;
     private final DriverStore drivers;
     private final Zones zones;
+    private final Demand demand;
 
-    LocationController(LocationService locations, DriverStore drivers, Zones zones) {
+    LocationController(LocationService locations, DriverStore drivers, Zones zones, Demand demand) {
         this.locations = locations;
         this.drivers = drivers;
         this.zones = zones;
+        this.demand = demand;
     }
 
     public record OnlineView(boolean online) {
@@ -60,6 +66,13 @@ public class LocationController {
         if (!locations.move(Caller.of(caller).id(), position, Instant.now())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Go online first.");
         }
+    }
+
+    /** Where many riders wait, around a driver who is online. Empty for everyone else. */
+    @GetMapping("/me/demand")
+    List<Demand.BusyCell> demand(Authentication caller) {
+        Long id = Caller.of(caller).id();
+        return locations.isOnline(id) ? drivers.positionOf(id).map(position -> demand.busyNear(position, DEMAND_KM)).orElse(List.of()) : List.of();
     }
 
     /** @param place from 1. Empty when the driver does not wait at an airport, as the rest */

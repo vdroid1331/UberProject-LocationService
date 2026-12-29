@@ -44,12 +44,17 @@ class Routes {
         return from.isEmpty() ? List.of() : provider.seconds(from, to).orElseGet(() -> from.stream().map(point -> estimate(point, to).seconds()).toList());
     }
 
-    static Route estimate(GeoPoint from, GeoPoint to) {
+    /** In metres, as the crow flies. */
+    static double straight(GeoPoint from, GeoPoint to) {
         double latitude = Math.toRadians(to.latitude() - from.latitude());
         double longitude = Math.toRadians(to.longitude() - from.longitude());
         double a = Math.pow(Math.sin(latitude / 2), 2)
                 + Math.cos(Math.toRadians(from.latitude())) * Math.cos(Math.toRadians(to.latitude())) * Math.pow(Math.sin(longitude / 2), 2);
-        double meters = 2 * EARTH_RADIUS_METERS * Math.asin(Math.sqrt(a)) * DETOUR;
+        return 2 * EARTH_RADIUS_METERS * Math.asin(Math.sqrt(a));
+    }
+
+    static Route estimate(GeoPoint from, GeoPoint to) {
+        double meters = straight(from, to) * DETOUR;
         return new Route(Math.round(meters), Math.round(meters / METERS_PER_SECOND), true);
     }
 }
