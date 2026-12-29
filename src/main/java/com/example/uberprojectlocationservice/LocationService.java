@@ -102,6 +102,9 @@ public class LocationService {
 
     @KafkaListener(topics = Topics.RIDE_STATUS)
     void onRideStatus(RideStatusChanged event) {
+        if (event.previousDriverId() != null) {
+            drivers.endRide(event.previousDriverId(), event.bookingId());
+        }
         if (event.driverId() == null) {
             return;
         }
@@ -127,7 +130,7 @@ public class LocationService {
     }
 
     private void saveApproval(Long driverId, DriverProfile profile) {
-        if (profile != null && profile.approvalStatus() == DriverApprovalStatus.APPROVED && profile.car() != null) {
+        if (profile != null && !profile.suspended() && profile.approvalStatus() == DriverApprovalStatus.APPROVED && profile.car() != null) {
             drivers.setCar(driverId, profile.car().carType());
         }
     }

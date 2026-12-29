@@ -13,6 +13,8 @@ Every call needs a token, which this service checks itself. Riders and drivers a
 | `PUT /api/location/drivers/me/online` | A driver who is approved. The body is their position |
 | `GET`, `DELETE /api/location/drivers/me/online` | A driver |
 | `PUT /api/location/drivers/me/position` | A driver who is online. The app usually sends positions over the WebSocket instead |
+| `GET /api/location/live` | Staff with `ride:view`. Every driver who is online: position, car type and ride |
+| `GET /api/location/live/count` | Services. How many drivers are online |
 | `POST /api/location/routes` | Services. Distance and time by car between two points |
 | `GET /api/location/map/places?q=` | Riders and drivers. Places by name, those near `latitude` and `longitude` first |
 | `GET /api/location/map/address?latitude=&longitude=` | Riders and drivers. The nearest known address |
@@ -37,7 +39,7 @@ Each person can make 60 `map` requests a minute.
 | `ride.requested` | Answers with `ride.candidates`: the nearest 10 available drivers with the right car |
 | `ride.status` | A driver on a ride is not available until it ends |
 | `driver.position` | Saves the position. During a ride it is passed on as `driver.location`, for the rider, with the time of arrival |
-| `driver.profile` | Only approved drivers with a car can be online |
+| `driver.profile` | Only approved drivers with a car, who are not suspended, can be online |
 
 Redis has one GEO set of available drivers per car type. Each change is one Lua script, so the sets always match the rest. A driver who sends no position for 30 seconds goes offline.
 

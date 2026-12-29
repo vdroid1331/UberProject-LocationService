@@ -160,13 +160,13 @@ class LocationServiceTest {
     @Test
     void busyDriversAreNotMatchedUntilTheirOwnRideEnds() {
         online(1);
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT));
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT, null));
         assertThat(available()).isEmpty();
         service.move(1L, DELHI, Instant.now());
         assertThat(available()).isEmpty();
-        service.onRideStatus(RideStatusChanged.of(4L, 7L, 1L, BookingStatus.COMPLETED, 5, DELHI, AIRPORT)); // an older ride
+        service.onRideStatus(RideStatusChanged.of(4L, 7L, 1L, BookingStatus.COMPLETED, 5, DELHI, AIRPORT, null)); // an older ride
         assertThat(available()).isEmpty();
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.COMPLETED, 5, DELHI, AIRPORT));
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.COMPLETED, 5, DELHI, AIRPORT, null));
         assertThat(available()).containsExactly(1L);
     }
 
@@ -174,13 +174,13 @@ class LocationServiceTest {
     void theRiderSeesTheirDriverMove() {
         online(1);
         GeoPoint next = new GeoPoint(28.6200, 77.2100);
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT));
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT, null));
         kafka.send(DriverPosition.of(1L, next));
         DriverLocationChanged seen = sent.await(DriverLocationChanged.class, e -> e.position().equals(next));
         assertThat(seen.riderId()).isEqualTo(7L);
         assertThat(seen.bookingId()).isEqualTo(5L);
         assertThat(seen.arrivesAt()).isBetween(Instant.now(), Instant.now().plusSeconds(180)); // 700 m to the pickup
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.IN_RIDE, 4, DELHI, AIRPORT));
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.IN_RIDE, 4, DELHI, AIRPORT, null));
         GeoPoint later = new GeoPoint(28.6201, 77.2100);
         kafka.send(DriverPosition.of(1L, later));
         assertThat(sent.await(DriverLocationChanged.class, e -> e.position().equals(later)).arrivesAt()).isAfter(Instant.now().plusSeconds(1200)); // now to the airport
@@ -230,7 +230,7 @@ class LocationServiceTest {
     }
 
     private static DriverProfile profile(Long id, DriverApprovalStatus status) {
-        return new DriverProfile(id, "Asha", "98", "L", status, null, new CarDetails("P", "Tata", "Nexon", CarType.SUV, "Blue"), null);
+        return new DriverProfile(id, "Asha", "98", "L", status, null, new CarDetails("P", "Tata", "Nexon", CarType.SUV, "Blue"), null, false);
     }
 
     @Test
@@ -284,5 +284,35 @@ class LocationServiceTest {
         assertThat(mvc.get().uri("/api/location/drivers/me/online").with(as("74", "ROLE_DRIVER"))).bodyJson().extractingPath("$.online").isEqualTo(false);
         online(74);
         assertThat(mvc.get().uri("/api/location/drivers/me/online").with(as("74", "ROLE_DRIVER"))).bodyJson().extractingPath("$.online").isEqualTo(true);
+    }
+
+    @Test
+    void aDriverWhoLosesTheRideToAnotherIsFreeAgain() {
+        online(1);
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT, null));
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, null, BookingStatus.REQUESTED, 3, DELHI, AIRPORT, 1L));
+        assertThat(available()).containsExactly(1L);
+    }
+
+    @Test
+    void aSuspendedDriverCannotGoOnline() {
+        DriverProfile p = profile(43L, DriverApprovalStatus.APPROVED);
+        when(entityClient.driver(43L)).thenReturn(new DriverProfile(43L, p.name(), p.phoneNumber(), p.licenseNumber(), p.approvalStatus(), null, p.car(), null, true));
+        assertThat(put("/online", as("43", "ROLE_DRIVER"))).hasStatus(403);
+    }
+
+    @Test
+    void staffSeeEveryoneOnTheMap() {
+        RequestPostProcessor staff = as("900", "ride:view");
+        assertThat(mvc.get().uri("/api/location/live").with(staff)).bodyText().isEqualTo("[]");
+        online(1);
+        online(2, CarType.SEDAN, 19.07, 72.87);
+        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.IN_RIDE, 4, DELHI, AIRPORT, null));
+        assertThat(mvc.get().uri("/api/location/live").with(staff)).hasStatusOk().bodyJson()
+                .isLenientlyEqualTo("[{\"driverId\":2,\"carType\":\"SEDAN\",\"bookingId\":null},{\"driverId\":1,\"carType\":\"SUV\",\"bookingId\":5}]");
+        assertThat(mvc.get().uri("/api/location/live/count").with(as("service:x", "ROLE_SERVICE"))).bodyJson().extractingPath("$.drivers").isEqualTo(2);
+        for (String path : List.of("/api/location/live", "/api/location/live/count")) {
+            assertThat(mvc.get().uri(path).with(as("1", "ROLE_DRIVER"))).hasStatus(403);
+        }
     }
 }

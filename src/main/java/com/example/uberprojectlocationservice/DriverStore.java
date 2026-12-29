@@ -4,6 +4,7 @@ import com.example.contracts.CarType;
 import com.example.contracts.GeoPoint;
 import org.springframework.data.geo.Distance;
 import org.springframework.data.geo.Metrics;
+import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands.GeoSearchCommandArgs;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -17,6 +18,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -153,6 +155,29 @@ class DriverStore {
     /** Does nothing if the driver is already on another ride. */
     void endRide(Long driverId, Long bookingId) {
         run(END_RIDE, driverId, bookingId.toString());
+    }
+
+    /** For the live map. {@code ride} is empty while the driver is free. */
+    record LiveDriver(Long driverId, GeoPoint position, CarType carType, Long bookingId) {
+    }
+
+    /** Everyone who sends positions, at most 2000. */
+    List<LiveDriver> live() {
+        List<String> ids = List.copyOf(redis.opsForZSet().range("drivers:positions", 0, 1999));
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        List<Point> positions = redis.opsForGeo().position("drivers:positions", ids.toArray(String[]::new));
+        List<Object> cars = redis.opsForHash().multiGet("drivers:car", List.copyOf(ids));
+        List<Object> rides = redis.opsForHash().multiGet("drivers:ride", List.copyOf(ids));
+        return IntStream.range(0, ids.size()).filter(i -> positions.get(i) != null) // gone offline in between
+                .mapToObj(i -> new LiveDriver(Long.valueOf(ids.get(i)), new GeoPoint(positions.get(i).getY(), positions.get(i).getX()),
+                        cars.get(i) == null ? null : CarType.valueOf(cars.get(i).toString()),
+                        rides.get(i) == null ? null : Ride.parse(rides.get(i).toString()).bookingId())).toList();
+    }
+
+    long onlineCount() {
+        return redis.opsForSet().size("drivers:online");
     }
 
     void removeSilentSince(Instant time) {
