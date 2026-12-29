@@ -2,9 +2,12 @@ package com.example.uberprojectlocationservice;
 
 import com.example.contracts.GeoPoint;
 import com.example.contracts.Route;
+import com.example.contracts.RouteRequest;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /** Always has an answer: without a map it estimates from the straight line. */
 @Service
@@ -21,15 +24,24 @@ class Routes {
         this.provider = provider;
     }
 
-    Route find(GeoPoint from, GeoPoint to) {
-        return path(from, to).withoutLine();
+    Route find(List<GeoPoint> points) {
+        return path(points).withoutLine();
     }
 
-    RoutePath path(GeoPoint from, GeoPoint to) {
-        return provider.find(from, to).orElseGet(() -> {
-            Route route = estimate(from, to);
-            return new RoutePath(route.meters(), route.seconds(), true, List.of(from, to));
+    /** @param points the start, the stops and the destination */
+    RoutePath path(List<GeoPoint> points) {
+        return provider.find(points).orElseGet(() -> {
+            List<Route> parts = IntStream.range(1, points.size()).mapToObj(i -> estimate(points.get(i - 1), points.get(i))).toList();
+            return new RoutePath(parts.stream().mapToLong(Route::meters).sum(), parts.stream().mapToLong(Route::seconds).sum(), true, points);
         });
+    }
+
+    static List<GeoPoint> points(RouteRequest request) {
+        return Stream.of(List.of(request.from()), request.via(), List.of(request.to())).flatMap(List::stream).toList();
+    }
+
+    List<Long> seconds(List<GeoPoint> from, GeoPoint to) {
+        return from.isEmpty() ? List.of() : provider.seconds(from, to).orElseGet(() -> from.stream().map(point -> estimate(point, to).seconds()).toList());
     }
 
     static Route estimate(GeoPoint from, GeoPoint to) {

@@ -1,6 +1,6 @@
 package com.example.uberprojectlocationservice;
 
-import com.example.contracts.BookingStatus;
+import com.example.contracts.Candidate;
 import com.example.contracts.CarDetails;
 import com.example.contracts.CarType;
 import com.example.contracts.DriverApprovalStatus;
@@ -8,12 +8,14 @@ import com.example.contracts.DriverLocationChanged;
 import com.example.contracts.DriverPosition;
 import com.example.contracts.DriverProfile;
 import com.example.contracts.DriverProfileChanged;
+import com.example.contracts.DriverTripChanged;
 import com.example.contracts.GeoPoint;
 import com.example.contracts.RideCandidates;
 import com.example.contracts.RideRequested;
-import com.example.contracts.RideStatusChanged;
 import com.example.contracts.Route;
+import com.example.contracts.ServiceType;
 import com.example.contracts.Topics;
+import com.example.contracts.Zone;
 import com.example.kafkasupport.EventSender;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +41,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
@@ -115,14 +118,28 @@ class LocationServiceTest {
     private EntityClient entityClient;
     @MockitoBean
     private PlaceProvider places;
+    @MockitoBean
+    private BookingClient bookings;
+    @Autowired
+    private Zones zones;
+    @Autowired
+    private Demand demand;
+
+    /** The first passenger is the one the driver brings now. The rider of ride 5 is 7, of ride 6 it is 8. */
+    private static DriverTripChanged trip(Long driver, GeoPoint target, boolean metered, Long... rides) {
+        return DriverTripChanged.of(driver, Stream.of(rides).map(ride -> new DriverTripChanged.Passenger(ride, ride + 2, ride.equals(rides[0]))).toList(), target, metered);
+    }
 
     @BeforeEach
     void clear() {
-        redis.delete(redis.keys("drivers:*"));
+        redis.delete(redis.keys("*"));
+        when(bookings.zones()).thenReturn(List.of(new Zone(3L, "Delhi Airport", Zone.Type.AIRPORT, List.of(new GeoPoint(28.575, 77.075), new GeoPoint(28.575, 77.13),
+                new GeoPoint(28.54, 77.13), new GeoPoint(28.54, 77.075)))));
+        zones.load();
     }
 
     private void online(long id, CarType car, double latitude, double longitude) {
-        drivers.setCar(id, car);
+        drivers.setCar(id, car, null);
         service.goOnline(id, new GeoPoint(latitude, longitude));
     }
 
@@ -131,7 +148,11 @@ class LocationServiceTest {
     }
 
     private List<Long> available() {
-        return drivers.findAvailable(DELHI, 5, null, List.of(), 10);
+        return find(5, null, List.of(), 10);
+    }
+
+    private List<Long> find(double km, CarType car, List<Long> excluded, int max) {
+        return drivers.findAvailable(DELHI, km, car, null, excluded, max).stream().map(DriverStore.Free::driverId).toList();
     }
 
     @Test
@@ -142,8 +163,8 @@ class LocationServiceTest {
         online(3, CarType.SUV, 28.6639, 77.2090); // 5.6 km north
         online(4, CarType.SEDAN, 28.6139, 77.2690); // 5.9 km east
         assertThat(available()).containsExactly(2L, 1L);
-        assertThat(drivers.findAvailable(DELHI, 10, CarType.SUV, List.of(), 10)).containsExactly(1L, 3L);
-        assertThat(drivers.findAvailable(DELHI, 10, null, List.of(2L), 2)).containsExactly(1L, 3L);
+        assertThat(find(10, CarType.SUV, List.of(), 10)).containsExactly(1L, 3L);
+        assertThat(find(10, null, List.of(2L), 2)).containsExactly(1L, 3L);
     }
 
     @Test
@@ -151,22 +172,20 @@ class LocationServiceTest {
         online(1);
         online(2);
         long ride = RIDES.incrementAndGet();
-        kafka.send(RideRequested.of(ride, 1, DELHI, 5, CarType.SUV, List.of(2L)));
+        kafka.send(RideRequested.of(ride, 1, DELHI, 5, CarType.SUV, ServiceType.RIDE, List.of(2L)));
         RideCandidates answer = sent.await(RideCandidates.class, e -> e.bookingId() == ride);
-        assertThat(answer.driverIds()).containsExactly(1L);
+        assertThat(answer.drivers().stream().map(Candidate::driverId)).containsExactly(1L);
         assertThat(answer.meta().eventId()).isEqualTo("candidates-" + ride + "-1");
     }
 
     @Test
-    void busyDriversAreNotMatchedUntilTheirOwnRideEnds() {
+    void busyDriversAreNotMatchedUntilTheyAreFree() {
         online(1);
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT, null));
+        service.onTrip(trip(1L, DELHI, false, 5L));
         assertThat(available()).isEmpty();
         service.move(1L, DELHI, Instant.now());
         assertThat(available()).isEmpty();
-        service.onRideStatus(RideStatusChanged.of(4L, 7L, 1L, BookingStatus.COMPLETED, 5, DELHI, AIRPORT, null)); // an older ride
-        assertThat(available()).isEmpty();
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.COMPLETED, 5, DELHI, AIRPORT, null));
+        service.onTrip(DriverTripChanged.free(1L));
         assertThat(available()).containsExactly(1L);
     }
 
@@ -174,13 +193,13 @@ class LocationServiceTest {
     void theRiderSeesTheirDriverMove() {
         online(1);
         GeoPoint next = new GeoPoint(28.6200, 77.2100);
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT, null));
+        service.onTrip(trip(1L, DELHI, false, 5L));
         kafka.send(DriverPosition.of(1L, next));
         DriverLocationChanged seen = sent.await(DriverLocationChanged.class, e -> e.position().equals(next));
         assertThat(seen.riderId()).isEqualTo(7L);
         assertThat(seen.bookingId()).isEqualTo(5L);
         assertThat(seen.arrivesAt()).isBetween(Instant.now(), Instant.now().plusSeconds(180)); // 700 m to the pickup
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.IN_RIDE, 4, DELHI, AIRPORT, null));
+        service.onTrip(trip(1L, AIRPORT, false, 5L));
         GeoPoint later = new GeoPoint(28.6201, 77.2100);
         kafka.send(DriverPosition.of(1L, later));
         assertThat(sent.await(DriverLocationChanged.class, e -> e.position().equals(later)).arrivesAt()).isAfter(Instant.now().plusSeconds(1200)); // now to the airport
@@ -214,9 +233,9 @@ class LocationServiceTest {
     @Test
     void losingApprovalTakesTheDriverOffline() {
         online(1);
-        service.onProfile(DriverProfileChanged.of(1L, DriverApprovalStatus.PENDING, CarType.SUV));
+        service.onProfile(DriverProfileChanged.of(1L, DriverApprovalStatus.PENDING, CarType.SUV, null));
         assertThat(available()).isEmpty();
-        service.onProfile(DriverProfileChanged.of(1L, DriverApprovalStatus.APPROVED, CarType.SUV));
+        service.onProfile(DriverProfileChanged.of(1L, DriverApprovalStatus.APPROVED, CarType.SUV, null));
         assertThat(available()).isEmpty(); // has to go online again
     }
 
@@ -230,7 +249,7 @@ class LocationServiceTest {
     }
 
     private static DriverProfile profile(Long id, DriverApprovalStatus status) {
-        return new DriverProfile(id, "Asha", "98", "L", status, null, new CarDetails("P", "Tata", "Nexon", CarType.SUV, "Blue"), null, false);
+        return new DriverProfile(id, "Asha", "98", "L", status, null, new CarDetails("P", "Tata", "Nexon", CarType.SUV, "Blue"), null, false, Set.of(ServiceType.RIDE));
     }
 
     @Test
@@ -287,17 +306,9 @@ class LocationServiceTest {
     }
 
     @Test
-    void aDriverWhoLosesTheRideToAnotherIsFreeAgain() {
-        online(1);
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.DRIVER_ASSIGNED, 2, DELHI, AIRPORT, null));
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, null, BookingStatus.REQUESTED, 3, DELHI, AIRPORT, 1L));
-        assertThat(available()).containsExactly(1L);
-    }
-
-    @Test
     void aSuspendedDriverCannotGoOnline() {
         DriverProfile p = profile(43L, DriverApprovalStatus.APPROVED);
-        when(entityClient.driver(43L)).thenReturn(new DriverProfile(43L, p.name(), p.phoneNumber(), p.licenseNumber(), p.approvalStatus(), null, p.car(), null, true));
+        when(entityClient.driver(43L)).thenReturn(new DriverProfile(43L, p.name(), p.phoneNumber(), p.licenseNumber(), p.approvalStatus(), null, p.car(), null, true, null));
         assertThat(put("/online", as("43", "ROLE_DRIVER"))).hasStatus(403);
     }
 
@@ -307,12 +318,104 @@ class LocationServiceTest {
         assertThat(mvc.get().uri("/api/location/live").with(staff)).bodyText().isEqualTo("[]");
         online(1);
         online(2, CarType.SEDAN, 19.07, 72.87);
-        service.onRideStatus(RideStatusChanged.of(5L, 7L, 1L, BookingStatus.IN_RIDE, 4, DELHI, AIRPORT, null));
+        service.onTrip(trip(1L, AIRPORT, false, 5L));
         assertThat(mvc.get().uri("/api/location/live").with(staff)).hasStatusOk().bodyJson()
                 .isLenientlyEqualTo("[{\"driverId\":2,\"carType\":\"SEDAN\",\"bookingId\":null},{\"driverId\":1,\"carType\":\"SUV\",\"bookingId\":5}]");
         assertThat(mvc.get().uri("/api/location/live/count").with(as("service:x", "ROLE_SERVICE"))).bodyJson().extractingPath("$.drivers").isEqualTo(2);
         for (String path : List.of("/api/location/live", "/api/location/live/count")) {
             assertThat(mvc.get().uri(path).with(as("1", "ROLE_DRIVER"))).hasStatus(403);
         }
+    }
+
+    private static final RequestPostProcessor SERVICE = as("service:x", "ROLE_SERVICE");
+
+    private RideCandidates candidatesAt(GeoPoint pickup, ServiceType service) {
+        long ride = RIDES.incrementAndGet();
+        kafka.send(RideRequested.of(ride, 1, pickup, 5, CarType.SUV, service, List.of()));
+        return sent.await(RideCandidates.class, e -> e.bookingId() == ride);
+    }
+
+    @Test
+    void everyCandidateComesWithTheTimeToThePickup() {
+        online(1, CarType.SUV, 28.6239, 77.2090); // 1.1 km
+        online(2, CarType.SUV, 28.6439, 77.2090); // 3.3 km
+        List<Candidate> found = candidatesAt(DELHI, ServiceType.RIDE).drivers();
+        assertThat(found).extracting(Candidate::driverId).containsExactly(1L, 2L);
+        assertThat(found.get(0).etaSeconds()).isBetween(180L, 230L);
+        assertThat(found.get(1).etaSeconds()).isBetween(560L, 680L);
+        assertThat(found.getFirst().queuePlace()).isNull();
+    }
+
+    @Test
+    void driversOnlyGetWhatTheyWantToDrive() {
+        online(1);
+        online(2);
+        service.onProfile(DriverProfileChanged.of(1L, DriverApprovalStatus.APPROVED, CarType.SUV, Set.of(ServiceType.RIDE)));
+        service.onProfile(DriverProfileChanged.of(2L, DriverApprovalStatus.APPROVED, CarType.SUV, Set.of(ServiceType.RIDE, ServiceType.PARCEL)));
+        assertThat(candidatesAt(DELHI, ServiceType.PARCEL).drivers()).extracting(Candidate::driverId).containsExactly(2L);
+        assertThat(candidatesAt(DELHI, ServiceType.RIDE).drivers()).hasSize(2);
+    }
+
+    @Test
+    void atAnAirportTheFirstToComeIsTheFirstToDrive() throws InterruptedException {
+        online(1, CarType.SUV, 28.545, 77.08); // further from the pickup, but first
+        Thread.sleep(5);
+        online(2, CarType.SUV, AIRPORT.latitude(), AIRPORT.longitude());
+        online(3, CarType.SUV, 28.5762, 77.1); // just outside
+        assertThat(candidatesAt(AIRPORT, ServiceType.RIDE).drivers()).containsExactly(new Candidate(1L, 0, 1), new Candidate(2L, 0, 2));
+        assertThat(mvc.get().uri("/api/location/drivers/me/queue").with(as("2", "ROLE_DRIVER"))).bodyJson().isLenientlyEqualTo("{\"airport\":\"Delhi Airport\",\"place\":2,\"drivers\":2}");
+        service.move(1L, new GeoPoint(28.60, 77.2), Instant.now()); // leaves
+        service.move(1L, AIRPORT, Instant.now());
+        assertThat(candidatesAt(AIRPORT, ServiceType.RIDE).drivers()).extracting(Candidate::driverId).containsExactly(2L, 1L);
+        service.onTrip(trip(2L, DELHI, false, 5L));
+        service.goOffline(1L);
+        assertThat(candidatesAt(AIRPORT, ServiceType.RIDE).drivers()).extracting(Candidate::driverId).containsExactly(3L); // nobody waits, so the nearest one
+        assertThat(mvc.get().uri("/api/location/drivers/me/queue").with(as("2", "ROLE_DRIVER"))).bodyJson().extractingPath("$.place").isNull();
+    }
+
+    @Test
+    void theOthersInAPoolFollowTheCarButGetNoArrivalTime() {
+        online(1);
+        service.onTrip(trip(1L, AIRPORT, false, 5L, 6L));
+        GeoPoint next = new GeoPoint(28.6205, 77.2105);
+        kafka.send(DriverPosition.of(1L, next));
+        assertThat(sent.await(DriverLocationChanged.class, e -> e.position().equals(next) && e.riderId() == 7L).arrivesAt()).isNotNull();
+        assertThat(sent.await(DriverLocationChanged.class, e -> e.position().equals(next) && e.riderId() == 8L).arrivesAt()).isNull();
+    }
+
+    @Test
+    void onlyRentalsAreMeasured() {
+        online(1);
+        service.onTrip(trip(1L, AIRPORT, false, 5L));
+        service.move(1L, new GeoPoint(28.6239, 77.2090), Instant.now());
+        service.onTrip(trip(1L, AIRPORT, true, 6L));
+        service.move(1L, new GeoPoint(28.6339, 77.2090), Instant.now());
+        service.move(1L, new GeoPoint(28.6239, 77.2090), Instant.now());
+        assertThat(mvc.get().uri("/api/location/rides/5/meters").with(SERVICE)).bodyJson().extractingPath("$.meters").isEqualTo(0);
+        assertThat(drivers.meters(6L)).isBetween(2_200L, 2_250L); // there and back
+    }
+
+    @Test
+    void manyRequestsForFewCarsRaiseThePrice() {
+        online(1);
+        assertThat(demand.percent(DELHI)).isEqualTo(100);
+        for (long ride = 100; ride < 104; ride++) {
+            demand.requested(ride, DELHI);
+        }
+        assertThat(demand.percent(DELHI)).isEqualTo(100); // the same for everyone for some seconds
+        redis.delete(redis.keys("surge:*"));
+        assertThat(mvc.get().uri("/api/location/surge?latitude=28.6139&longitude=77.2090").with(SERVICE)).hasStatusOk().bodyJson().extractingPath("$.percent").isEqualTo(200);
+        assertThat(demand.percent(AIRPORT)).isEqualTo(100);
+        assertThat(mvc.get().uri("/api/location/live/demand").with(as("900", "ride:view"))).bodyJson().isLenientlyEqualTo("[{\"requests\":4,\"freeCars\":1,\"percent\":200}]");
+        assertThat(mvc.get().uri("/api/location/surge?latitude=28.6139&longitude=77.2090").with(as("7", "ROLE_RIDER"))).hasStatus(403);
+        assertThat(List.of(Demand.percent(2, 0), Demand.percent(5, 5), Demand.percent(6, 4), Demand.percent(50, 1))).containsExactly(100, 100, 120, 200);
+    }
+
+    @Test
+    void onlyServicesAskWhereACarIs() {
+        online(1);
+        assertThat(mvc.get().uri("/api/location/places/1").with(SERVICE)).hasStatusOk().bodyJson().extractingPath("$.position.latitude").asNumber().satisfies(n -> assertThat(n.doubleValue()).isBetween(28.6138, 28.6140));
+        assertThat(mvc.get().uri("/api/location/places/77").with(SERVICE)).hasStatus(404);
+        assertThat(mvc.get().uri("/api/location/places/1").with(as("7", "ROLE_RIDER"))).hasStatus(403);
     }
 }

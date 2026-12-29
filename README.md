@@ -1,6 +1,6 @@
 # Location service
 
-Knows where drivers are and who is available, and finds the nearest ones for a ride, using Redis GEO. Also finds routes, arrival times and places.
+Knows where drivers are and who is available, and finds those who can be at a pickup soonest, using Redis GEO. Counts demand for higher prices, and keeps the queues at airports. Also finds routes, arrival times and places.
 
 Part of a ride-hailing backend built from microservices. [uber-springboot-platform](https://github.com/vdroid1331/uber-springboot-platform) has the overview, the infrastructure and the scripts that start everything.
 
@@ -15,10 +15,13 @@ Every call needs a token, which this service checks itself. Riders and drivers a
 | `PUT /api/location/drivers/me/position` | A driver who is online. The app usually sends positions over the WebSocket instead |
 | `GET /api/location/live` | Staff with `ride:view`. Every driver who is online: position, car type and ride |
 | `GET /api/location/live/count` | Services. How many drivers are online |
+| `GET /api/location/live/demand` | Staff with `ride:view`. Where riders asked for cars lately, and how much higher prices are there |
+| `GET /api/location/drivers/me/queue` | A driver: their place in the queue of an airport |
+| `GET /api/location/surge`, `/api/location/places/{driverId}` | Services |
 | `POST /api/location/routes` | Services. Distance and time by car between two points |
 | `GET /api/location/map/places?q=` | Riders and drivers. Places by name, those near `latitude` and `longitude` first |
 | `GET /api/location/map/address?latitude=&longitude=` | Riders and drivers. The nearest known address |
-| `POST /api/location/map/route` | Riders and drivers. A route with the line to draw |
+| `POST /api/location/map/route` | Riders and drivers. A route with the line to draw, through the stops in `via` (up to 10) |
 
 Each person can make 60 `map` requests a minute.
 
@@ -36,12 +39,19 @@ Each person can make 60 `map` requests a minute.
 
 | Topic | What happens |
 |---|---|
-| `ride.requested` | Answers with `ride.candidates`: the nearest 10 available drivers with the right car |
+| `ride.requested` | Counts for the demand. Answers with `ride.candidates`: available drivers with the right car who take this kind of ride, with the time they need to the pickup. At an airport, those at the front of the queue |
 | `ride.status` | A driver on a ride is not available until it ends |
 | `driver.position` | Saves the position. During a ride it is passed on as `driver.location`, for the rider, with the time of arrival |
+| `driver.trip` | Where the driver goes next, over which stops, and which riders follow the car |
 | `driver.profile` | Only approved drivers with a car, who are not suspended, can be online |
 
 Redis has one GEO set of available drivers per car type. Each change is one Lua script, so the sets always match the rest. A driver who sends no position for 30 seconds goes offline.
+
+## Demand and zones
+
+The map is divided into cells of 0.02 degrees. A cell counts the requests of the last 5 minutes in it and its neighbours, and the free cars within 3.5 km. With at least 3 requests and more requests than cars, prices rise in steps of 10 %, up to double. Booking applies the limit of the city.
+
+Zones come from the booking service every 15 seconds. A free driver in an `AIRPORT` zone joins its queue, and loses the place by leaving or going offline.
 
 API docs: `/swagger-ui.html` while it runs.
 

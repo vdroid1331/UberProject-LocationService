@@ -24,9 +24,13 @@ import java.time.Instant;
 public class LocationController {
 
     private final LocationService locations;
+    private final DriverStore drivers;
+    private final Zones zones;
 
-    public LocationController(LocationService locations) {
+    LocationController(LocationService locations, DriverStore drivers, Zones zones) {
         this.locations = locations;
+        this.drivers = drivers;
+        this.zones = zones;
     }
 
     public record OnlineView(boolean online) {
@@ -56,5 +60,15 @@ public class LocationController {
         if (!locations.move(Caller.of(caller).id(), position, Instant.now())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Go online first.");
         }
+    }
+
+    /** @param place from 1. Empty when the driver does not wait at an airport, as the rest */
+    public record QueueView(String airport, Long place, Long drivers) {
+    }
+
+    @GetMapping("/me/queue")
+    public QueueView queue(Authentication caller) {
+        return drivers.queueOf(Caller.of(caller).id())
+                .flatMap(queue -> zones.find(queue.zoneId()).map(zone -> new QueueView(zone.name(), queue.place(), queue.drivers()))).orElse(new QueueView(null, null, null));
     }
 }

@@ -62,7 +62,7 @@ class MapController {
     @PostMapping("/route")
     RoutePath route(Authentication caller, @Valid @RequestBody RouteRequest request) {
         count(caller);
-        return routes.path(request.from(), request.to());
+        return routes.path(Routes.points(request));
     }
 
     private void count(Authentication caller) {

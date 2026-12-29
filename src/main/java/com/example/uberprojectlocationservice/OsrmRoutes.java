@@ -11,6 +11,7 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,7 +19,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Uses an OSRM server. The default is the public demo server, which is fine for development only:
@@ -58,21 +61,35 @@ class OsrmRoutes implements RouteProvider {
     private record Waypoint(double distance) {
     }
 
+    /** Seconds from each source to each destination. */
+    private record Table(String code, List<List<Double>> durations) {
+    }
+
     @Override
-    public Optional<RoutePath> find(GeoPoint from, GeoPoint to) {
+    public Optional<RoutePath> find(List<GeoPoint> points) {
+        return ask("/route/v1/driving/" + text(points) + "?overview=simplified&geometries=geojson", Answer.class)
+                .filter(answer -> "Ok".equals(answer.code()) && answer.waypoints().stream().noneMatch(point -> point.distance() > MAX_METERS_TO_ROAD))
+                .map(answer -> answer.routes().getFirst())
+                .map(route -> new RoutePath(Math.round(route.distance()), Math.round(route.duration()), false,
+                        route.geometry().coordinates().stream().map(point -> new GeoPoint(point.get(1), point.get(0))).toList()));
+    }
+
+    @Override
+    public Optional<List<Long>> seconds(List<GeoPoint> from, GeoPoint to) {
+        String sources = IntStream.range(0, from.size()).mapToObj(String::valueOf).collect(Collectors.joining(";"));
+        return ask("/table/v1/driving/" + text(Stream.concat(from.stream(), Stream.of(to)).toList()) + "?annotations=duration&sources=" + sources + "&destinations=" + from.size(), Table.class)
+                .filter(table -> "Ok".equals(table.code()) && table.durations().size() == from.size() && table.durations().stream().allMatch(row -> row.getFirst() != null))
+                .map(table -> table.durations().stream().map(row -> Math.round(row.getFirst())).toList());
+    }
+
+    private <T> Optional<T> ask(String path, Class<T> type) {
         if (url.isBlank() || Instant.now().isBefore(pausedUntil)) {
             return Optional.empty();
         }
         try {
-            Answer answer = http.get().uri(url + "/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=simplified&geometries=geojson",
-                    text(from.longitude()), text(from.latitude()), text(to.longitude()), text(to.latitude())).retrieve().body(Answer.class);
+            T answer = http.get().uri(URI.create(url + path)).retrieve().body(type);
             failures.set(0);
-            if (answer == null || !"Ok".equals(answer.code()) || answer.waypoints().stream().anyMatch(point -> point.distance() > MAX_METERS_TO_ROAD)) {
-                return Optional.empty();
-            }
-            Leg route = answer.routes().getFirst();
-            return Optional.of(new RoutePath(Math.round(route.distance()), Math.round(route.duration()), false,
-                    route.geometry().coordinates().stream().map(point -> new GeoPoint(point.get(1), point.get(0))).toList()));
+            return Optional.ofNullable(answer);
         } catch (HttpClientErrorException.BadRequest ex) {
             return Optional.empty(); // no route
         } catch (RestClientException ex) {
@@ -83,6 +100,11 @@ class OsrmRoutes implements RouteProvider {
             }
             return Optional.empty();
         }
+    }
+
+    /** Longitude first. */
+    private static String text(List<GeoPoint> points) {
+        return points.stream().map(point -> text(point.longitude()) + "," + text(point.latitude())).collect(Collectors.joining(";"));
     }
 
     private static String text(double degrees) {

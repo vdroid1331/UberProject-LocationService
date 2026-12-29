@@ -16,15 +16,24 @@ class LiveController {
     }
 
     private final DriverStore drivers;
+    private final Demand demand;
 
-    LiveController(DriverStore drivers) {
+    LiveController(DriverStore drivers, Demand demand) {
         this.drivers = drivers;
+        this.demand = demand;
     }
 
     @GetMapping
     @PreAuthorize("hasAuthority('ride:view')")
     List<DriverStore.LiveDriver> live() {
         return drivers.live();
+    }
+
+    /** Where rides were requested in the last minutes, and what that does to the price. */
+    @GetMapping("/demand")
+    @PreAuthorize("hasAuthority('ride:view')")
+    List<Demand.Cell> demand() {
+        return demand.cells();
     }
 
     /** For the dashboard, which the admin service puts together. */

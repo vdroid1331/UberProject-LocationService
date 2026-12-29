@@ -21,6 +21,6 @@ class RouteController {
     @PostMapping("/api/location/routes")
     @PreAuthorize("hasRole('SERVICE')")
     Route route(@Valid @RequestBody RouteRequest request) {
-        return routes.find(request.from(), request.to());
+        return routes.find(Routes.points(request));
     }
 }

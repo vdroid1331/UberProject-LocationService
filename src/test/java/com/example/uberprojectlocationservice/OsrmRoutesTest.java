@@ -58,14 +58,14 @@ class OsrmRoutesTest {
     @Test
     void readsTheRouteAndSendsLongitudeFirst() {
         answer.set(osrm(5));
-        assertThat(routes.find(A, B)).contains(new RoutePath(27761, 1884, false, List.of(new GeoPoint(28.613927, 77.208773), new GeoPoint(28.535519, 77.391042))));
+        assertThat(routes.find(List.of(A, B))).contains(new RoutePath(27761, 1884, false, List.of(new GeoPoint(28.613927, 77.208773), new GeoPoint(28.535519, 77.391042))));
         assertThat(requests).containsExactly("/route/v1/driving/77.209000,28.613900;77.391000,28.535500?overview=simplified&geometries=geojson");
     }
 
     @Test
     void doesNotAskForCompression() {
         answer.set(osrm(5));
-        routes.find(A, B);
+        routes.find(List.of(A, B));
         assertThat(requests).hasSize(1);
         assertThat(compression.get()).isNull();
     }
@@ -73,19 +73,28 @@ class OsrmRoutesTest {
     @Test
     void aPointFarFromAnyRoadHasNoRoute() {
         answer.set(osrm(2_511_981));
-        assertThat(routes.find(A, B)).isEmpty();
+        assertThat(routes.find(List.of(A, B))).isEmpty();
     }
 
     @Test
     void afterTwoFailuresInARowItDoesNotAskForAWhile() {
         answer.set("");
-        routes.find(A, B);
+        routes.find(List.of(A, B));
         answer.set(osrm(5));
-        assertThat(routes.find(A, B)).isPresent(); // one failure is not enough
+        assertThat(routes.find(List.of(A, B))).isPresent(); // one failure is not enough
         answer.set("");
         for (int i = 0; i < 4; i++) {
-            assertThat(routes.find(A, B)).isEmpty();
+            assertThat(routes.find(List.of(A, B))).isEmpty();
         }
         assertThat(requests).hasSize(4);
+    }
+
+    @Test
+    void asksForSeveralArrivalsAtOnce() {
+        answer.set("{\"code\":\"Ok\",\"durations\":[[120.4],[300.6]],\"sources\":[],\"destinations\":[]}");
+        assertThat(routes.seconds(List.of(A, B), A)).contains(List.of(120L, 301L));
+        assertThat(requests).containsExactly("/table/v1/driving/77.209000,28.613900;77.391000,28.535500;77.209000,28.613900?annotations=duration&sources=0;1&destinations=2");
+        answer.set("{\"code\":\"Ok\",\"durations\":[[120.4],[null]]}");
+        assertThat(routes.seconds(List.of(A, B), A)).isEmpty();
     }
 }

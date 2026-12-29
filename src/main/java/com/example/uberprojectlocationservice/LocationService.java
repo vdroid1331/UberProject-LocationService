@@ -1,16 +1,17 @@
 package com.example.uberprojectlocationservice;
 
-import com.example.contracts.BookingStatus;
+import com.example.contracts.Candidate;
 import com.example.contracts.DriverApprovalStatus;
 import com.example.contracts.DriverLocationChanged;
 import com.example.contracts.DriverPosition;
 import com.example.contracts.DriverProfile;
 import com.example.contracts.DriverProfileChanged;
+import com.example.contracts.DriverTripChanged;
 import com.example.contracts.GeoPoint;
 import com.example.contracts.RideCandidates;
 import com.example.contracts.RideRequested;
-import com.example.contracts.RideStatusChanged;
 import com.example.contracts.Topics;
+import com.example.contracts.Zone;
 import com.example.kafkasupport.EventSender;
 import org.springframework.http.HttpStatus;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -21,7 +22,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 /** Where drivers are, who is available, and who could take a ride. */
 @Service
@@ -29,7 +32,7 @@ public class LocationService {
 
     /** A driver who sends no position for this long is taken offline. */
     static final Duration SILENT_AFTER = Duration.ofSeconds(30);
-    private static final int MAX_CANDIDATES = 10;
+    private static final int MAX_CANDIDATES = 20;
     /** How long an arrival time is used before the route is looked up again. */
     private static final Duration ARRIVAL_VALID = Duration.ofSeconds(20);
 
@@ -37,12 +40,16 @@ public class LocationService {
     private final EntityClient entityClient;
     private final EventSender events;
     private final Routes routes;
+    private final Zones zones;
+    private final Demand demand;
 
-    public LocationService(DriverStore drivers, EntityClient entityClient, EventSender events, Routes routes) {
+    public LocationService(DriverStore drivers, EntityClient entityClient, EventSender events, Routes routes, Zones zones, Demand demand) {
         this.drivers = drivers;
         this.entityClient = entityClient;
         this.events = events;
         this.routes = routes;
+        this.zones = zones;
+        this.demand = demand;
     }
 
     public void goOnline(Long driverId, GeoPoint position) {
@@ -53,6 +60,7 @@ public class LocationService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You can go online once your account is approved.");
         }
         drivers.goOnline(driverId, position);
+        queue(driverId, position);
     }
 
     public boolean isOnline(Long driverId) {
@@ -68,17 +76,28 @@ public class LocationService {
         if (at.isBefore(Instant.now().minus(SILENT_AFTER)) || !drivers.move(driverId, position, at)) {
             return false;
         }
-        drivers.rideOf(driverId).ifPresent(ride -> events.sendAndForget(
-                DriverLocationChanged.of(driverId, ride.bookingId(), ride.riderId(), position, arrival(driverId, ride, position))));
+        DriverStore.Trip trip = drivers.tripOf(driverId).orElse(null);
+        if (trip == null) {
+            queue(driverId, position);
+            return true;
+        }
+        Instant arrival = arrival(driverId, trip, position);
+        for (DriverTripChanged.Passenger p : trip.passengers()) {
+            events.sendAndForget(DriverLocationChanged.of(driverId, p.bookingId(), p.riderId(), position, p.next() ? arrival : null));
+        }
         return true;
     }
 
-    private Instant arrival(Long driverId, DriverStore.Ride ride, GeoPoint position) {
-        if (ride.target() == null) {
+    private void queue(Long driverId, GeoPoint position) {
+        drivers.queue(driverId, zones.airportAt(position).map(Zone::id).orElse(null));
+    }
+
+    private Instant arrival(Long driverId, DriverStore.Trip trip, GeoPoint position) {
+        if (trip.target() == null) {
             return null;
         }
         return drivers.arrival(driverId).orElseGet(() -> {
-            Instant at = Instant.now().plusSeconds(routes.find(position, ride.target()).seconds());
+            Instant at = Instant.now().plusSeconds(routes.find(List.of(position, trip.target())).seconds());
             drivers.saveArrival(driverId, at, ARRIVAL_VALID);
             return at;
         });
@@ -91,29 +110,32 @@ public class LocationService {
 
     @KafkaListener(topics = Topics.DRIVER_PROFILE)
     void onProfile(DriverProfileChanged event) {
-        drivers.setCar(event.driverId(), event.approvalStatus() == DriverApprovalStatus.APPROVED ? event.carType() : null);
+        drivers.setCar(event.driverId(), event.approvalStatus() == DriverApprovalStatus.APPROVED ? event.carType() : null, event.services());
     }
 
     @KafkaListener(topics = Topics.RIDE_REQUESTED)
     void onRideRequested(RideRequested event) {
-        events.send(RideCandidates.of(event.bookingId(), event.attempt(),
-                drivers.findAvailable(event.pickup(), event.radiusKm(), event.carType(), event.excludedDriverIds(), MAX_CANDIDATES)));
+        if (event.attempt() == 1) {
+            demand.requested(event.bookingId(), event.pickup());
+        }
+        events.send(RideCandidates.of(event.bookingId(), event.attempt(), candidates(event)));
     }
 
-    @KafkaListener(topics = Topics.RIDE_STATUS)
-    void onRideStatus(RideStatusChanged event) {
-        if (event.previousDriverId() != null) {
-            drivers.endRide(event.previousDriverId(), event.bookingId());
+    /** At an airport those who wait in its queue come first. If nobody does, it is like anywhere else. */
+    private List<Candidate> candidates(RideRequested event) {
+        List<Long> queue = zones.airportAt(event.pickup())
+                .map(zone -> drivers.findQueued(zone.id(), event.carType(), event.service(), event.excludedDriverIds(), MAX_CANDIDATES)).orElse(List.of());
+        if (!queue.isEmpty()) {
+            return IntStream.range(0, queue.size()).mapToObj(i -> new Candidate(queue.get(i), 0, i + 1)).toList();
         }
-        if (event.driverId() == null) {
-            return;
-        }
-        if (event.status().isOpen()) {
-            drivers.startRide(event.driverId(), new DriverStore.Ride(event.bookingId(), event.riderId(),
-                    event.status() == BookingStatus.IN_RIDE ? event.destination() : event.pickup()));
-        } else {
-            drivers.endRide(event.driverId(), event.bookingId());
-        }
+        List<DriverStore.Free> near = drivers.findAvailable(event.pickup(), event.radiusKm(), event.carType(), event.service(), event.excludedDriverIds(), MAX_CANDIDATES);
+        List<Long> seconds = routes.seconds(near.stream().map(DriverStore.Free::position).toList(), event.pickup());
+        return IntStream.range(0, near.size()).mapToObj(i -> new Candidate(near.get(i).driverId(), seconds.get(i), null)).toList();
+    }
+
+    @KafkaListener(topics = Topics.DRIVER_TRIP)
+    void onTrip(DriverTripChanged event) {
+        drivers.setTrip(event.driverId(), event.passengers().isEmpty() ? null : new DriverStore.Trip(event.passengers(), event.target(), event.metered()));
     }
 
     @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.SECONDS)
@@ -131,7 +153,7 @@ public class LocationService {
 
     private void saveApproval(Long driverId, DriverProfile profile) {
         if (profile != null && !profile.suspended() && profile.approvalStatus() == DriverApprovalStatus.APPROVED && profile.car() != null) {
-            drivers.setCar(driverId, profile.car().carType());
+            drivers.setCar(driverId, profile.car().carType(), profile.services());
         }
     }
 }
